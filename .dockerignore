@@ -1,0 +1,11 @@
+
+run_all_batches.py
+make_clean_batch.py
+clean_batch*.json
+quality_results*.json
+results_*.json
+*_clean_sample.json
+*.csv
+.venv/
+__pycache__/
+.pytest_cache/
