@@ -7,15 +7,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt \
-    && python -m nltk.downloader -d /usr/local/share/nltk_data punkt_tab \
-    && python -m spacy download en_core_web_sm
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch \
+    && pip install --no-cache-dir sentence-transformers \
+    && pip install --no-cache-dir -r requirements.txt \
+    && python -m nltk.downloader -d /usr/local/share/nltk_data punkt_tab
 
 COPY app/ /app/app/
 COPY models/ /app/models/
 
 RUN useradd --create-home --shell /bin/bash appuser \
     && chown -R appuser:appuser /app
+
 USER appuser
 
 EXPOSE 8000
