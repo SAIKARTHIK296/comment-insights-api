@@ -1,5 +1,14 @@
+import os
+import re
+import sys
+import unicodedata
 from contextlib import asynccontextmanager
-from typing import Any, Literal, Optional
+from pathlib import Path
+from typing import Any, Literal, Optional, TypeVar, Union
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,7 +33,267 @@ from app.schemas import (
 )
 from app.themes import ThemeEngine
 
-MAX_BATCH_SIZE = 500
+T = TypeVar("T")
+MAX_BATCH_SIZE = int(os.getenv("MAX_BATCH_SIZE", "5000"))
+SUPPORTED_THEME_LANGUAGES = {"en", "ml", "manglish", "hi", "ar"}
+DOUBLE_LETTER_WORDS = {
+    "good",
+    "poor",
+    "staff",
+    "need",
+    "needs",
+    "feel",
+    "keep",
+    "too",
+    "room",
+    "rooms",
+    "billing",
+    "appointment",
+    "better",
+    "all",
+    "full",
+    "will",
+    "well",
+    "call",
+    "tell",
+    "less",
+    "miss",
+    "pass",
+    "issue",
+    "issues",
+    "happy",
+    "sorry",
+    "horrible",
+    "terrible",
+    "excellent",
+    "awesome",
+    "smooth",
+    "appreciated",
+    "cleanliness",
+    "attention",
+    "support",
+    "really",
+    "actually",
+    "overall",
+    "still",
+}
+POSITIVE_KEYWORDS = {
+    "good",
+    "great",
+    "excellent",
+    "awesome",
+    "nice",
+    "best",
+    "happy",
+    "satisfied",
+    "wonderful",
+    "super",
+    "superb",
+    "helpful",
+    "friendly",
+    "caring",
+    "polite",
+    "thanks",
+    "thank",
+    "thankyou",
+    "appreciated",
+    "smooth",
+    "love",
+    "loved",
+    "amazing",
+    "fantastic",
+    "neat",
+    "clean",
+    "well",
+    "fine",
+    "pleasant",
+    "comfortable",
+    "recommended",
+    "recommend",
+    "nallathu",
+    "nallathaanu",
+    "adipoli",
+    "shukriya",
+    "accha",
+    "acha",
+}
+NEGATIVE_OR_CONTRAST_KEYWORDS = {
+    "but",
+    "however",
+    "although",
+    "though",
+    "except",
+    "yet",
+    "pakshe",
+    "pakshae",
+    "lekin",
+    "magar",
+    "bad",
+    "worst",
+    "poor",
+    "rude",
+    "slow",
+    "delay",
+    "delayed",
+    "waiting",
+    "wait",
+    "money",
+    "costly",
+    "expensive",
+    "overcharged",
+    "billing",
+    "dirty",
+    "unclean",
+    "pathetic",
+    "horrible",
+    "terrible",
+    "useless",
+    "careless",
+    "negligent",
+    "issue",
+    "issues",
+    "problem",
+    "problems",
+    "complaint",
+    "complaints",
+    "disappointed",
+    "not",
+    "never",
+    "no",
+    "none",
+    "nothing",
+    "dont",
+    "don't",
+    "doesnt",
+    "doesn't",
+    "didnt",
+    "didn't",
+    "isnt",
+    "isn't",
+    "wasnt",
+    "wasn't",
+    "werent",
+    "weren't",
+    "cant",
+    "can't",
+    "cannot",
+    "wont",
+    "won't",
+    "need",
+    "needs",
+    "improve",
+    "improvement",
+    "less",
+    "lack",
+    "missing",
+    "wrong",
+    "waste",
+    "unprofessional",
+    "late",
+    "long",
+    "hours",
+    "charge",
+    "charges",
+    "charged",
+    "avoid",
+}
+
+
+def _ensure_batch(items: Union[list[T], T], max_size: int = MAX_BATCH_SIZE) -> list[T]:
+    batch = items if isinstance(items, list) else [items]
+    if len(batch) > max_size:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Batch size exceeds limit of {max_size}.",
+        )
+    return batch
+
+
+def _is_emoji_char(ch: str) -> bool:
+    code = ord(ch)
+    if code >= 0x1F000 or (0x2600 <= code <= 0x27BF):
+        return True
+    return unicodedata.category(ch) == "So"
+
+
+def _is_supported_alpha(ch: str) -> bool:
+    code = ord(ch)
+    if ("a" <= ch.lower() <= "z") or (0x00C0 <= code <= 0x024F):
+        return True
+    if 0x0D00 <= code <= 0x0D7F:
+        return True
+    if 0x0900 <= code <= 0x097F:
+        return True
+    if (0x0600 <= code <= 0x06FF) or (0x0750 <= code <= 0x077F) or (0x08A0 <= code <= 0x08FF):
+        return True
+    return False
+
+
+def _has_unsupported_script(text: str) -> bool:
+    alpha_chars = [ch for ch in text if ch.isalpha()]
+    if not alpha_chars:
+        return False
+    supported = sum(1 for ch in alpha_chars if _is_supported_alpha(ch))
+    return (supported / len(alpha_chars)) < 0.5
+
+
+def _is_repeated_gibberish(text: str) -> bool:
+    alpha_tokens = re.findall(r"[^\W\d_]+", text.lower(), flags=re.UNICODE)
+    if not alpha_tokens:
+        return False
+    joined = "".join(alpha_tokens)
+    if len(joined) >= 3 and len(set(joined)) == 1:
+        return True
+    if all(len(tok) >= 3 and len(set(tok)) == 1 for tok in alpha_tokens):
+        return True
+    return False
+
+
+def _normalize_stretched_word(match: re.Match[str]) -> str:
+    word = match.group(0)
+    double_collapsed = re.sub(r"(.)\1{2,}", r"\1\1", word, flags=re.IGNORECASE)
+    if double_collapsed.lower() in DOUBLE_LETTER_WORDS:
+        return double_collapsed
+    single_collapsed = re.sub(r"(.)\1{2,}", r"\1", word, flags=re.IGNORECASE)
+    if (
+        single_collapsed.lower() in POSITIVE_KEYWORDS
+        or single_collapsed.lower() in NEGATIVE_OR_CONTRAST_KEYWORDS
+    ):
+        return single_collapsed
+    return double_collapsed
+
+
+def _normalize_stretched_text(text: str) -> str:
+    return re.sub(r"[A-Za-z]{3,}", _normalize_stretched_word, text)
+
+
+def _is_positive_feedback(text: str) -> bool:
+    tokens = re.findall(r"[a-zA-Z]+(?:'[a-zA-Z]+)?", text.lower())
+    if not tokens:
+        return False
+    token_set = set(tokens)
+    if token_set & NEGATIVE_OR_CONTRAST_KEYWORDS:
+        return False
+    return bool(token_set & POSITIVE_KEYWORDS)
+
+
+def _theme_precheck_reason(raw_text: str, detected_lang: str) -> Optional[str]:
+    stripped = raw_text.strip()
+    if not stripped:
+        return "missing_or_empty_text"
+    if not any(ch.isalpha() for ch in stripped):
+        if any(_is_emoji_char(ch) for ch in stripped):
+            return "emoji_only"
+        return "no_alphabetic_text"
+    if _is_repeated_gibberish(stripped):
+        return "repeated_chars"
+    if _has_unsupported_script(stripped):
+        return "unsupported_language"
+    if len(stripped) < 3:
+        return "too_short"
+    if detected_lang not in SUPPORTED_THEME_LANGUAGES:
+        return "unsupported_language"
+    return None
 
 
 def _detect_language(detector: Any, text: Optional[str], override: Optional[str] = None) -> str:
@@ -32,7 +301,6 @@ def _detect_language(detector: Any, text: Optional[str], override: Optional[str]
         return str(override).strip().lower()
     if text is None or not str(text).strip():
         return "unknown"
-
     raw = str(text)
     for method_name in ("detect", "predict", "_detect_language"):
         fn = getattr(detector, method_name, None)
@@ -60,7 +328,6 @@ def _extract_spans_from_redactor(redactor: Any, item: RedactionRequestItem) -> l
                 return list(res.redactions)
             if isinstance(res, dict):
                 return list(res.get("entities") or res.get("redactions") or [])
-
     batch_fn = getattr(redactor, "redact_batch", None)
     if callable(batch_fn):
         batch_res = batch_fn([item])
@@ -72,8 +339,80 @@ def _extract_spans_from_redactor(redactor: Any, item: RedactionRequestItem) -> l
                 return list(first.redactions)
             if isinstance(first, dict):
                 return list(first.get("entities") or first.get("redactions") or [])
-
     return []
+
+
+def _coerce_quality_result(
+    res: Any,
+    item_id: str,
+    detected_lang: str,
+) -> Optional[QualityResponseItem]:
+    if isinstance(res, QualityResponseItem):
+        return res
+    if isinstance(res, dict):
+        data = dict(res)
+        data.setdefault("id", item_id)
+        data.setdefault("language", detected_lang)
+        if "is_meaningful" in data and "isMeaningful" not in data:
+            data["isMeaningful"] = data.pop("is_meaningful")
+        if "meaningful" in data and "isMeaningful" not in data:
+            data["isMeaningful"] = data.pop("meaningful")
+        if "quality_score" in data and "qualityScore" not in data:
+            data["qualityScore"] = data.pop("quality_score")
+        if "score" in data and "qualityScore" not in data:
+            data["qualityScore"] = data.pop("score")
+        if "reasons" in data and "reason" not in data:
+            rsns = data.pop("reasons")
+            data["reason"] = rsns[0] if isinstance(rsns, (list, tuple)) and rsns else None
+        if isinstance(data.get("reason"), (list, tuple)):
+            rsns = data["reason"]
+            data["reason"] = rsns[0] if rsns else None
+        return QualityResponseItem(**data)
+    if isinstance(res, tuple):
+        is_m = bool(res[0])
+        sc = float(res[1]) if len(res) > 1 else (1.0 if is_m else 0.0)
+        rsn = res[2] if len(res) > 2 else None
+        if isinstance(rsn, (list, tuple)):
+            rsn = rsn[0] if rsn else None
+        return QualityResponseItem(
+            id=item_id,
+            isMeaningful=is_m,
+            qualityScore=round(sc, 4),
+            reason=rsn,
+            language=detected_lang,
+        )
+    if hasattr(res, "model_dump"):
+        data = res.model_dump()
+        data.setdefault("id", item_id)
+        data.setdefault("language", detected_lang)
+        return QualityResponseItem(**data)
+    if hasattr(res, "isMeaningful") or hasattr(res, "is_meaningful") or hasattr(res, "meaningful"):
+        is_m = bool(
+            getattr(
+                res,
+                "isMeaningful",
+                getattr(res, "is_meaningful", getattr(res, "meaningful", False)),
+            )
+        )
+        sc = float(
+            getattr(
+                res,
+                "qualityScore",
+                getattr(res, "quality_score", getattr(res, "score", 1.0 if is_m else 0.0)),
+            )
+        )
+        rsn = getattr(res, "reason", getattr(res, "reasons", None))
+        if isinstance(rsn, (list, tuple)):
+            rsn = rsn[0] if rsn else None
+        lang = getattr(res, "language", detected_lang) or detected_lang
+        return QualityResponseItem(
+            id=item_id,
+            isMeaningful=is_m,
+            qualityScore=round(sc, 4),
+            reason=rsn,
+            language=lang,
+        )
+    return None
 
 
 def _evaluate_quality_item(
@@ -83,40 +422,57 @@ def _evaluate_quality_item(
 ) -> QualityResponseItem:
     raw_text = item.text or ""
     detected_lang = _detect_language(lang_detector, raw_text, item.language)
-
-    fn = getattr(quality_engine, "evaluate", None) or getattr(quality_engine, "score", None)
-    if callable(fn):
-        try:
-            res = fn(raw_text, language=detected_lang)
-        except TypeError:
+    single_methods = (
+        "evaluate",
+        "evaluate_text",
+        "evaluate_comment",
+        "score",
+        "score_text",
+        "score_comment",
+        "assess",
+        "assess_text",
+        "check",
+        "check_text",
+        "predict",
+        "predict_text",
+        "analyze",
+        "classify",
+    )
+    for method_name in single_methods:
+        fn = getattr(quality_engine, method_name, None)
+        if not callable(fn):
+            continue
+        res = None
+        for args, kwargs in (
+            ((raw_text,), {"language": detected_lang}),
+            ((raw_text,), {"lang": detected_lang}),
+            ((raw_text, detected_lang), {}),
+            ((raw_text,), {}),
+            ((item,), {}),
+        ):
             try:
-                res = fn(raw_text)
+                res = fn(*args, **kwargs)
+                break
             except TypeError:
-                res = fn(item)
-
-        if isinstance(res, QualityResponseItem):
-            return res
-        if isinstance(res, dict):
-            res.setdefault("id", item.id)
-            res.setdefault("language", detected_lang)
-            return QualityResponseItem(**res)
-        if isinstance(res, tuple):
-            is_m = bool(res[0])
-            sc = float(res[1]) if len(res) > 1 else (1.0 if is_m else 0.0)
-            rsn = res[2] if len(res) > 2 else None
-            return QualityResponseItem(
-                id=item.id,
-                isMeaningful=is_m,
-                qualityScore=round(sc, 4),
-                reason=rsn,
-                language=detected_lang,
-            )
-        if hasattr(res, "model_dump"):
-            data = res.model_dump()
-            data.setdefault("id", item.id)
-            data.setdefault("language", detected_lang)
-            return QualityResponseItem(**data)
-
+                continue
+        coerced = _coerce_quality_result(res, item.id, detected_lang)
+        if coerced is not None:
+            return coerced
+    batch_methods = (
+        "evaluate_batch",
+        "score_batch",
+        "assess_batch",
+        "check_batch",
+        "predict_batch",
+    )
+    for method_name in batch_methods:
+        fn = getattr(quality_engine, method_name, None)
+        if callable(fn):
+            batch_res = fn([item])
+            if batch_res:
+                coerced = _coerce_quality_result(batch_res[0], item.id, detected_lang)
+                if coerced is not None:
+                    return coerced
     return QualityResponseItem(
         id=item.id,
         isMeaningful=bool(raw_text.strip()),
@@ -178,20 +534,28 @@ def health(request: Request):
     response_model=list[ThemeResponseItem],
 )
 def predict_themes(
-    items: list[ThemeRequestItem],
+    items: Union[list[ThemeRequestItem], ThemeRequestItem],
     request: Request,
     _: None = Depends(verify_token),
 ):
-    if len(items) > MAX_BATCH_SIZE:
-        raise HTTPException(status_code=422, detail=f"Batch size exceeds limit of {MAX_BATCH_SIZE}.")
-
+    batch = _ensure_batch(items)
     theme_engine: ThemeEngine = request.app.state.theme_engine
     lang_detector = request.app.state.lang_detector
-
     results: list[ThemeResponseItem] = []
-    for item in items:
-        lang = _detect_language(lang_detector, item.text, item.language)
-        preds, omitted = theme_engine.predict_text(item.text)
+    for item in batch:
+        raw_text = item.text or ""
+        if not item.language and _has_unsupported_script(raw_text):
+            lang = "unknown"
+        else:
+            lang = _detect_language(lang_detector, raw_text, item.language)
+        precheck_reason = _theme_precheck_reason(raw_text, lang)
+        if precheck_reason is not None:
+            preds, omitted = [], precheck_reason
+        else:
+            cleaned_text = _normalize_stretched_text(raw_text)
+            preds, omitted = theme_engine.predict_text(cleaned_text)
+            if not preds and omitted is None and _is_positive_feedback(cleaned_text):
+                omitted = "positive_feedback"
         results.append(
             ThemeResponseItem(
                 id=item.id,
@@ -210,7 +574,7 @@ def predict_themes(
     response_model_exclude_none=True,
 )
 def redact_comments(
-    items: list[RedactionRequestItem],
+    items: Union[list[RedactionRequestItem], RedactionRequestItem],
     request: Request,
     view: Literal["strict", "staff", "reveal_all"] = Query(
         default="strict",
@@ -231,14 +595,11 @@ def redact_comments(
     ),
     _: None = Depends(verify_token),
 ):
-    if len(items) > MAX_BATCH_SIZE:
-        raise HTTPException(status_code=422, detail=f"Batch size exceeds limit of {MAX_BATCH_SIZE}.")
-
+    batch = _ensure_batch(items)
     redactor = request.app.state.redaction_engine
     theme_engine: ThemeEngine = request.app.state.theme_engine
-
     results: list[RedactionResponseItem] = []
-    for item in items:
+    for item in batch:
         raw_text = item.text or ""
         raw_spans = _extract_spans_from_redactor(redactor, item)
         formatted_text, formatted_dicts = apply_redaction_view(
@@ -248,11 +609,9 @@ def redact_comments(
             keep_types=keep_types,
         )
         formatted_entities = [RedactionEntity(**d) for d in formatted_dicts]
-
         preds = None
         if include_themes:
             preds, _ = theme_engine.predict_text(raw_text)
-
         if view == "strict" and not keep_types:
             results.append(
                 RedactionResponseItem(
@@ -279,16 +638,14 @@ def redact_comments(
     response_model=list[QualityResponseItem],
 )
 def comment_quality(
-    items: list[QualityRequestItem],
+    items: Union[list[QualityRequestItem], QualityRequestItem],
     request: Request,
     _: None = Depends(verify_token),
 ):
-    if len(items) > MAX_BATCH_SIZE:
-        raise HTTPException(status_code=422, detail=f"Batch size exceeds limit of {MAX_BATCH_SIZE}.")
-
+    batch = _ensure_batch(items)
     quality_engine = request.app.state.quality_engine
     lang_detector = request.app.state.lang_detector
-    return [_evaluate_quality_item(quality_engine, lang_detector, item) for item in items]
+    return [_evaluate_quality_item(quality_engine, lang_detector, item) for item in batch]
 
 
 @app.post(
@@ -309,3 +666,10 @@ def detect_anomalies(
     if isinstance(res, dict):
         return AnomalyResponse(**res)
     return res
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    os.environ.setdefault("API_TOKEN", "dev-secret-token")
+    uvicorn.run("app.main:app", host="127.0.0.1", port=8000, reload=True)

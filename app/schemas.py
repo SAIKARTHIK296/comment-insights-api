@@ -1,29 +1,43 @@
 from datetime import date as DateType
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+TEXT_ALIAS_KEYS = ("Feedback", "feedback", "comment", "Comment", "message", "review")
 
 
-# -----------------------------
-# Health Check
-# -----------------------------
-class HealthResponse(BaseModel):
-    model_config = ConfigDict(extra="allow")
+def _normalize_review_input(data: Any) -> Any:
+    """Map alternate review keys (e.g. 'Feedback') to 'text' and default missing 'id'."""
+    if not isinstance(data, dict):
+        return data
 
-    status: str = "ok"
-    themeModelVersion: Optional[str] = None
-    languageModelVersion: Optional[str] = None
+    normalized = dict(data)
+    if normalized.get("text") is None:
+        for alias in TEXT_ALIAS_KEYS:
+            if alias in normalized and normalized[alias] is not None:
+                normalized["text"] = str(normalized[alias])
+                break
+
+    if "id" not in normalized or normalized["id"] is None:
+        normalized["id"] = "item_1"
+
+    return normalized
 
 
-# -----------------------------
-# Task 1: Complaint Themes
-# -----------------------------
+# ---------------------------------------------------------------------------
+# Themes
+# ---------------------------------------------------------------------------
 class ThemeRequestItem(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     id: str = Field(..., min_length=1)
     text: Optional[str] = None
     language: Optional[str] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_fields(cls, data: Any) -> Any:
+        return _normalize_review_input(data)
 
 
 class ThemePrediction(BaseModel):
@@ -32,44 +46,42 @@ class ThemePrediction(BaseModel):
 
 
 class ThemeResponseItem(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     id: str
-    themes: list[ThemePrediction] = Field(default_factory=list)
-    language: str = "unknown"
-    modelVersion: str = "themes_v1.0.0"
+    themes: list[ThemePrediction]
+    language: str
+    modelVersion: str
     omittedReason: Optional[str] = None
 
 
-# -----------------------------
-# Task 2: Personal-Data Redaction
-# -----------------------------
+# ---------------------------------------------------------------------------
+# Redaction (strict / staff / reveal_all)
+# ---------------------------------------------------------------------------
 class RedactionRequestItem(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     id: str = Field(..., min_length=1)
     text: Optional[str] = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_fields(cls, data: Any) -> Any:
+        return _normalize_review_input(data)
+
 
 class RedactionEntity(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     type: str
-    label: Optional[str] = None
     start: int
     end: int
+    replacement: Optional[str] = None
+    label: Optional[str] = None
     action: Optional[Literal["redacted", "kept"]] = None
     matchedText: Optional[str] = None
-    replacement: Optional[str] = None
 
 
-# Backwards-compatible alias
 RedactionSpan = RedactionEntity
 
 
 class RedactionResponseItem(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     id: str
     redactedText: str
     entities: Optional[list[RedactionEntity]] = None
@@ -77,9 +89,9 @@ class RedactionResponseItem(BaseModel):
     themes: Optional[list[ThemePrediction]] = None
 
 
-# -----------------------------
-# Task 3: Comment Quality
-# -----------------------------
+# ---------------------------------------------------------------------------
+# Comment Quality
+# ---------------------------------------------------------------------------
 class QualityRequestItem(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -87,43 +99,61 @@ class QualityRequestItem(BaseModel):
     text: Optional[str] = None
     language: Optional[str] = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_fields(cls, data: Any) -> Any:
+        return _normalize_review_input(data)
+
 
 class QualityResponseItem(BaseModel):
-    model_config = ConfigDict(extra="allow")
-
     id: str
     isMeaningful: bool
     qualityScore: float
     reason: Optional[str] = None
-    language: str = "unknown"
+    language: str
 
 
-# -----------------------------
-# Task 4: Daily Anomaly Alerts
-# -----------------------------
+# ---------------------------------------------------------------------------
+# Anomalies
+# ---------------------------------------------------------------------------
 class AnomalyPointRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     date: DateType
-    departmentId: str
-    metric: str
-    count: float
+    departmentId: str = Field(..., min_length=1)
+    metric: str = Field(..., min_length=1)
+    count: int = Field(..., ge=0)
 
 
 class ExpectedRange(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    low: float
+    high: float
 
 
 class FlaggedDay(BaseModel):
     model_config = ConfigDict(extra="allow")
 
+    date: DateType
+    departmentId: Optional[str] = None
+    metric: Optional[str] = None
+    count: Optional[int] = None
+    expectedRange: Optional[ExpectedRange] = None
+    zScore: Optional[float] = None
+    severity: Optional[str] = None
+    direction: Optional[str] = None
+
 
 class SkippedSeries(BaseModel):
     model_config = ConfigDict(extra="allow")
+
+    departmentId: Optional[str] = None
+    metric: Optional[str] = None
+    reason: str
+    pointsCount: Optional[int] = None
 
 
 class AnomalyResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    flaggedDays: list[Any] = Field(default_factory=list)
-    skippedSeries: list[Any] = Field(default_factory=list)
+    flaggedDays: list[FlaggedDay] = Field(default_factory=list)
+    skippedSeries: list[SkippedSeries] = Field(default_factory=list)
