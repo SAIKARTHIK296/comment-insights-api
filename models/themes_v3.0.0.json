@@ -1,0 +1,219 @@
+{
+  "modelVersion": "themes_v3.0.0",
+  "artifactSchemaVersion": 3,
+  "architecture": "two_head_aspect_based_sentiment_analysis",
+  "alpha": {
+    "alpha_default": 1.0,
+    "pronoun_clause_weight": 0.72
+  },
+  "encoder": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+  "backend": "pytorch",
+  "topics": [
+    "waiting time",
+    "staff behaviour",
+    "doctor communication",
+    "nursing care",
+    "billing and insurance",
+    "cleanliness",
+    "food",
+    "facilities and parking",
+    "appointments",
+    "reports and lab",
+    "pharmacy"
+  ],
+  "sentiments": [
+    "positive",
+    "neutral",
+    "negative"
+  ],
+  "outputs": [
+    {
+      "label": "positive::waiting time",
+      "cutoff": 0.44999999999999996,
+      "metric": "f1",
+      "f1": 0.95
+    },
+    {
+      "label": "positive::staff behaviour",
+      "cutoff": 0.6749999999999998,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "positive::doctor communication",
+      "cutoff": 0.8999999999999998,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "positive::nursing care",
+      "cutoff": 0.7499999999999999,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "positive::billing and insurance",
+      "cutoff": 0.5999999999999999,
+      "metric": "f0.5",
+      "f1": 1.0
+    },
+    {
+      "label": "positive::cleanliness",
+      "cutoff": 0.8749999999999998,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "positive::food",
+      "cutoff": 0.47499999999999987,
+      "metric": "f1",
+      "f1": 0.9873417721518988
+    },
+    {
+      "label": "positive::facilities and parking",
+      "cutoff": 0.4999999999999999,
+      "metric": "f1",
+      "f1": 0.9666666666666667
+    },
+    {
+      "label": "positive::appointments",
+      "cutoff": 0.5499999999999999,
+      "metric": "f1",
+      "f1": 0.9863013698630136
+    },
+    {
+      "label": "positive::reports and lab",
+      "cutoff": 0.6499999999999998,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "positive::pharmacy",
+      "cutoff": 0.8999999999999998,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "negative::waiting time",
+      "cutoff": 0.47499999999999987,
+      "metric": "f1",
+      "f1": 0.975609756097561
+    },
+    {
+      "label": "negative::staff behaviour",
+      "cutoff": 0.3999999999999999,
+      "metric": "f1",
+      "f1": 0.9710144927536232
+    },
+    {
+      "label": "negative::doctor communication",
+      "cutoff": 0.42499999999999993,
+      "metric": "f1",
+      "f1": 0.9538461538461539
+    },
+    {
+      "label": "negative::nursing care",
+      "cutoff": 0.29999999999999993,
+      "metric": "f1",
+      "f1": 0.9777777777777777
+    },
+    {
+      "label": "negative::billing and insurance",
+      "cutoff": 0.5999999999999999,
+      "metric": "f0.5",
+      "f1": 0.9808917197452229
+    },
+    {
+      "label": "negative::cleanliness",
+      "cutoff": 0.22499999999999998,
+      "metric": "f1",
+      "f1": 0.9624060150375939
+    },
+    {
+      "label": "negative::food",
+      "cutoff": 0.6499999999999998,
+      "metric": "f1",
+      "f1": 0.9928057553956835
+    },
+    {
+      "label": "negative::facilities and parking",
+      "cutoff": 0.8749999999999998,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "negative::appointments",
+      "cutoff": 0.8499999999999998,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "negative::reports and lab",
+      "cutoff": 0.5999999999999999,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "negative::pharmacy",
+      "cutoff": 0.27499999999999997,
+      "metric": "f1",
+      "f1": 0.9664429530201343
+    }
+  ],
+  "training": {
+    "syntheticClauseRows": 5039,
+    "reviewedRealClauseRows": 0,
+    "hardNegatives": 1411,
+    "goldSetUsed": false,
+    "version": "v3.0.0"
+  },
+  "validation": {
+    "internalMacroF1": 0.9851,
+    "split": "grouped 80/20 internal validation"
+  },
+  "calibration": {
+    "topic": {
+      "waiting time": "sigmoid",
+      "staff behaviour": "sigmoid",
+      "doctor communication": "sigmoid",
+      "nursing care": "sigmoid",
+      "billing and insurance": "sigmoid",
+      "cleanliness": "sigmoid",
+      "food": "sigmoid",
+      "facilities and parking": "sigmoid",
+      "appointments": "sigmoid",
+      "reports and lab": "sigmoid",
+      "pharmacy": "sigmoid"
+    },
+    "sentiment": {
+      "positive": "isotonic",
+      "neutral": "sigmoid",
+      "negative": "isotonic"
+    }
+  },
+  "thresholds": {
+    "positive::waiting time": 0.44999999999999996,
+    "positive::staff behaviour": 0.6749999999999998,
+    "positive::doctor communication": 0.8999999999999998,
+    "positive::nursing care": 0.7499999999999999,
+    "positive::billing and insurance": 0.5999999999999999,
+    "positive::cleanliness": 0.8749999999999998,
+    "positive::food": 0.47499999999999987,
+    "positive::facilities and parking": 0.4999999999999999,
+    "positive::appointments": 0.5499999999999999,
+    "positive::reports and lab": 0.6499999999999998,
+    "positive::pharmacy": 0.8999999999999998,
+    "negative::waiting time": 0.47499999999999987,
+    "negative::staff behaviour": 0.3999999999999999,
+    "negative::doctor communication": 0.42499999999999993,
+    "negative::nursing care": 0.29999999999999993,
+    "negative::billing and insurance": 0.5999999999999999,
+    "negative::cleanliness": 0.22499999999999998,
+    "negative::food": 0.6499999999999998,
+    "negative::facilities and parking": 0.8749999999999998,
+    "negative::appointments": 0.8499999999999998,
+    "negative::reports and lab": 0.5999999999999999,
+    "negative::pharmacy": 0.27499999999999997
+  },
+  "trainedAtUtc": "2026-12-10T18:29:56.798979+00:00"
+}
