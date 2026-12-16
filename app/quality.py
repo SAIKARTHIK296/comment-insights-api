@@ -16,6 +16,7 @@ QWERTY_RUN_RE = re.compile(
     r"(?:asdfg|sdfgh|dfghj|fghjk|ghjkl|qwert|werty|ertyu|rtyui|tyuio|yuiop|zxcvb|xcvbn|cvbnm)",
     re.IGNORECASE,
 )
+QWERTY_ROW_RE = re.compile(r"(?:asdfghjkl|qwertyuiop|zxcvbnm)", re.IGNORECASE)
 CONSONANT_RUN_RE = re.compile(r"[bcdfghjklmnpqrstvwxyz]{6,}", re.IGNORECASE)
 LATIN_WORD_RE = re.compile(r"\b[a-zA-Z]{6,}\b")
 LATIN_VOWELS = frozenset("aeiouyAEIOUY")
@@ -53,6 +54,8 @@ def _is_repeated_characters(text: str) -> bool:
 
 
 def _is_keyboard_mash(text: str) -> bool:
+    if QWERTY_ROW_RE.search(text):
+        return True
     words = re.findall(r"[a-zA-Z]+", text)
     if not words:
         return False
@@ -96,6 +99,8 @@ class QualityEngine:
         normalized = re.sub(r"\s+", " ", raw).strip(" .!?,-_")
         if normalized and FILLER_EXACT_RE.fullmatch(normalized):
             penalties.append((0.9, "filler_or_test_text"))
+        if normalized.casefold() == "bad":
+            penalties.append((0.8, "low_information"))
         if _is_repeated_characters(raw):
             penalties.append((0.8, "repeated_characters"))
         if _is_keyboard_mash(raw):

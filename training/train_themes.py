@@ -20,38 +20,14 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-from app.constants import THEMES, THEME_SET
+from app.constants import THEMES, THEME_LABELS, THEME_LABEL_SET, parse_theme_label
 from app.embedder import MultilingualEmbedder
 from app.text_utils import MODELS_DIR, clean_and_expand_hospital_text
 
-DEFAULT_TRAIN_CSV = BASE_DIR / "data" / "generated_train" / "themes_train.csv"
+DEFAULT_TRAIN_CSV = BASE_DIR / "data" / "generated_train" / "themes_sentiment_train.csv"
 TFIDF_THRESHOLD_GRID = [0.40, 0.45, 0.50, 0.55, 0.60, 0.65]
 MULTILINGUAL_THRESHOLD_GRID = [0.55, 0.60, 0.65, 0.70, 0.75]
 UNICODE_TOKEN_PATTERN = r"[^\s.,!?;:\"'()\[\]{}।]+"
-
-# Contrastive hard-negative praise examples across all 11 domains (zero test leakage)
-HARD_NEGATIVE_PRAISE: list[tuple[str, str]] = [
-    ("The doctor explained everything clearly and patiently.", ""),
-    ("Doctor explained the diagnosis and treatment clearly.", ""),
-    ("Doctor was very polite and explained the medicines clearly.", ""),
-    ("Our doctor explained clearly and answered every question.", ""),
-    ("Great doctor, listened carefully and explained every step well.", ""),
-    ("Consultation was helpful, doctor explained the reports well.", ""),
-    ("No waiting time at all, very quick consultation.", ""),
-    ("Waiting time was minimal and smooth.", ""),
-    ("Staff behaviour was polite, courteous, and helpful.", ""),
-    ("Receptionist was very friendly and helpful.", ""),
-    ("Nursing care was excellent, attentive, and compassionate.", ""),
-    ("Nurses checked regularly and took great care.", ""),
-    ("Billing and insurance clearance was fast and hassle-free.", ""),
-    ("Room and bathroom were spotless, clean, and hygienic.", ""),
-    ("Hospital food was warm, fresh, and tasty.", ""),
-    ("Parking and hospital facilities were clean and convenient.", ""),
-    ("Appointment scheduling was smooth and right on time.", ""),
-    ("Lab reports were accurate and delivered promptly.", ""),
-    ("Pharmacy counter was fast and all medicines were in stock.", ""),
-]
-
 
 def build_classifier(model_type: str) -> OneVsRestClassifier:
     if model_type == "multilingual":
@@ -113,9 +89,13 @@ def build_tfidf_pipeline(model_type: str) -> Pipeline:
 def parse_labels(raw: str) -> list[str]:
     if pd.isna(raw) or not str(raw).strip():
         return []
-    labels = [t.strip() for t in str(raw).split("|") if t.strip()]
-    if any(t not in THEME_SET for t in labels):
-        raise ValueError(f"Invalid theme label in {labels}")
+    labels: list[str] = []
+    for value in (item.strip() for item in str(raw).split("|") if item.strip()):
+        sentiment, theme = parse_theme_label(value)
+        label = f"{sentiment}::{theme}"
+        if label not in THEME_LABEL_SET:
+            raise ValueError(f"Invalid theme label: {value}")
+        labels.append(label)
     return sorted(set(labels))
 
 
@@ -163,13 +143,13 @@ def train_and_export(train_csv: Path, model_type: str, version: str) -> None:
     if "text" not in df.columns or "themes" not in df.columns:
         raise ValueError(f"Expected columns ['text', 'themes'] in {train_csv}, got {list(df.columns)}")
 
-    mlb = MultiLabelBinarizer(classes=list(THEMES))
+    mlb = MultiLabelBinarizer(classes=list(THEME_LABELS))
     x_arr = np.array([clean_and_expand_hospital_text(t) for t in df["text"].fillna("")])
     label_lists = [parse_labels(v) for v in df["themes"]]
     y = mlb.fit_transform(label_lists)
 
     skf = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-    oof_probs = np.zeros((len(x_arr), len(THEMES)), dtype=float)
+    oof_probs = np.zeros((len(x_arr), len(THEME_LABELS)), dtype=float)
     tr_f1s, va_f1s = [], []
 
     embedder = MultilingualEmbedder() if model_type == "multilingual" else None
@@ -196,34 +176,29 @@ def train_and_export(train_csv: Path, model_type: str, version: str) -> None:
 
     thresholds: dict[str, float] = {}
     oof_preds = np.zeros_like(oof_probs, dtype=int)
-    for idx, theme in enumerate(THEMES):
+    for idx, label in enumerate(THEME_LABELS):
         best_th = select_threshold(y[:, idx], oof_probs[:, idx], model_type)
-        thresholds[theme] = best_th
+        thresholds[label] = best_th
         oof_preds[:, idx] = (oof_probs[:, idx] >= best_th).astype(int)
 
     cv_macro = float(f1_score(y, oof_preds, average="macro", zero_division=0))
     gap = round(float(np.mean(tr_f1s) - np.mean(va_f1s)), 4)
     print(f"=== TASK 1 CV ({model_type}) | Macro-F1={cv_macro:.4f} | OverfitGap={gap:.4f} ===")
 
-    for idx, theme in enumerate(THEMES):
+    for idx, label in enumerate(THEME_LABELS):
         p = precision_score(y[:, idx], oof_preds[:, idx], zero_division=0)
         r = recall_score(y[:, idx], oof_preds[:, idx], zero_division=0)
         f = f1_score(y[:, idx], oof_preds[:, idx], zero_division=0)
         cm = confusion_matrix(y[:, idx], oof_preds[:, idx], labels=[0, 1]).ravel().tolist()
-        print(f"  {theme:<24} th={thresholds[theme]:.2f} P={p:.3f} R={r:.3f} F1={f:.3f} CM={cm}")
-
-    praise_rows = HARD_NEGATIVE_PRAISE * 4
-    praise_texts = np.array([clean_and_expand_hospital_text(t) for t, _ in praise_rows])
-    praise_y = mlb.transform([parse_labels(lbl) for _, lbl in praise_rows])
+        print(f"  {label:<36} th={thresholds[label]:.2f} P={p:.3f} R={r:.3f} F1={f:.3f} CM={cm}")
 
     if embedder is not None:
-        praise_emb = embedder.transform(praise_texts)
         final_clf = build_classifier("multilingual")
-        final_clf.fit(np.vstack([x_emb, praise_emb]), np.vstack([y, praise_y]))
+        final_clf.fit(x_emb, y)
         final_pipe = Pipeline([("embed", embedder), ("clf", final_clf)])
     else:
         final_pipe = build_tfidf_pipeline(model_type)
-        final_pipe.fit(np.concatenate([x_arr, praise_texts]), np.vstack([y, praise_y]))
+        final_pipe.fit(x_arr, y)
 
     model_version = f"themes_{version}"
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
@@ -232,6 +207,7 @@ def train_and_export(train_csv: Path, model_type: str, version: str) -> None:
         {
             "pipeline": final_pipe,
             "themes": list(THEMES),
+            "labels": list(THEME_LABELS),
             "thresholds": thresholds,
             "model_version": model_version,
         },
@@ -243,6 +219,7 @@ def train_and_export(train_csv: Path, model_type: str, version: str) -> None:
                 "modelVersion": model_version,
                 "modelType": model_type,
                 "encoder": embedder.model_name if embedder is not None else "tfidf",
+                "labels": list(THEME_LABELS),
                 "trainedAtUtc": datetime.now(timezone.utc).isoformat(),
                 "cvMacroF1": round(cv_macro, 4),
                 "overfitGap": gap,
@@ -259,6 +236,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--train-csv", type=Path, default=DEFAULT_TRAIN_CSV)
     p.add_argument("--model-type", choices=["baseline", "upgrade", "multilingual"], default="multilingual")
-    p.add_argument("--version", default="v1.0.0")
+    p.add_argument("--version", default="v2.0.1")
     args = p.parse_args()
     train_and_export(args.train_csv, args.model_type, args.version)

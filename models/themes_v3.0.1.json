@@ -1,0 +1,247 @@
+{
+  "modelVersion": "themes_v3.0.1",
+  "artifactSchemaVersion": 3,
+  "architecture": "two_head_aspect_based_sentiment_analysis",
+  "encoder": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+  "backend": "pytorch",
+  "topics": [
+    "waiting time",
+    "staff behaviour",
+    "doctor communication",
+    "clinical care",
+    "nursing care",
+    "physiotherapy and rehabilitation",
+    "billing and insurance",
+    "cleanliness",
+    "food",
+    "facilities and parking",
+    "appointments",
+    "reports and lab",
+    "pharmacy"
+  ],
+  "sentiments": [
+    "positive",
+    "neutral",
+    "negative"
+  ],
+  "outputs": [
+    {
+      "label": "positive::waiting time",
+      "cutoff": 0.47499999999999987,
+      "metric": "f1",
+      "f1": 0.9850746268656716
+    },
+    {
+      "label": "positive::staff behaviour",
+      "cutoff": 0.5749999999999998,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "positive::doctor communication",
+      "cutoff": 0.8749999999999998,
+      "metric": "f1",
+      "f1": 0.9885057471264368
+    },
+    {
+      "label": "positive::clinical care",
+      "cutoff": 0.8999999999999998,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "positive::nursing care",
+      "cutoff": 0.8249999999999998,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "positive::physiotherapy and rehabilitation",
+      "cutoff": 0.8999999999999998,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "positive::billing and insurance",
+      "cutoff": 0.35,
+      "metric": "f0.5",
+      "f1": 1.0
+    },
+    {
+      "label": "positive::cleanliness",
+      "cutoff": 0.6749999999999998,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "positive::food",
+      "cutoff": 0.4999999999999999,
+      "metric": "f1",
+      "f1": 0.9552238805970149
+    },
+    {
+      "label": "positive::facilities and parking",
+      "cutoff": 0.7999999999999998,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "positive::appointments",
+      "cutoff": 0.19999999999999998,
+      "metric": "f1",
+      "f1": 0.9473684210526315
+    },
+    {
+      "label": "positive::reports and lab",
+      "cutoff": 0.8749999999999998,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "positive::pharmacy",
+      "cutoff": 0.4999999999999999,
+      "metric": "f1",
+      "f1": 0.9846153846153847
+    },
+    {
+      "label": "negative::waiting time",
+      "cutoff": 0.4999999999999999,
+      "metric": "f1",
+      "f1": 0.9893238434163701
+    },
+    {
+      "label": "negative::staff behaviour",
+      "cutoff": 0.35,
+      "metric": "f1",
+      "f1": 0.9815950920245399
+    },
+    {
+      "label": "negative::doctor communication",
+      "cutoff": 0.22499999999999998,
+      "metric": "f1",
+      "f1": 0.944
+    },
+    {
+      "label": "negative::clinical care",
+      "cutoff": 0.8999999999999998,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "negative::nursing care",
+      "cutoff": 0.3749999999999999,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "negative::physiotherapy and rehabilitation",
+      "cutoff": 0.8249999999999998,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "negative::billing and insurance",
+      "cutoff": 0.8249999999999998,
+      "metric": "f0.5",
+      "f1": 0.9935483870967742
+    },
+    {
+      "label": "negative::cleanliness",
+      "cutoff": 0.5749999999999998,
+      "metric": "f1",
+      "f1": 0.9793103448275862
+    },
+    {
+      "label": "negative::food",
+      "cutoff": 0.6999999999999998,
+      "metric": "f1",
+      "f1": 0.9719626168224299
+    },
+    {
+      "label": "negative::facilities and parking",
+      "cutoff": 0.5999999999999999,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "negative::appointments",
+      "cutoff": 0.6999999999999998,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "negative::reports and lab",
+      "cutoff": 0.27499999999999997,
+      "metric": "f1",
+      "f1": 1.0
+    },
+    {
+      "label": "negative::pharmacy",
+      "cutoff": 0.22499999999999998,
+      "metric": "f1",
+      "f1": 0.9655172413793104
+    }
+  ],
+  "training": {
+    "syntheticClauseRows": 5755,
+    "reviewedRealClauseRows": 0,
+    "hardNegatives": 1510,
+    "goldSetUsed": false,
+    "version": "v3.0.1"
+  },
+  "validation": {
+    "internalMacroF1": 0.9879,
+    "split": "grouped 80/20 internal validation"
+  },
+  "calibration": {
+    "topic": {
+      "waiting time": "sigmoid",
+      "staff behaviour": "sigmoid",
+      "doctor communication": "sigmoid",
+      "clinical care": "sigmoid",
+      "nursing care": "sigmoid",
+      "physiotherapy and rehabilitation": "sigmoid",
+      "billing and insurance": "sigmoid",
+      "cleanliness": "sigmoid",
+      "food": "sigmoid",
+      "facilities and parking": "sigmoid",
+      "appointments": "sigmoid",
+      "reports and lab": "sigmoid",
+      "pharmacy": "sigmoid"
+    },
+    "sentiment": {
+      "positive": "isotonic",
+      "neutral": "sigmoid",
+      "negative": "isotonic"
+    }
+  },
+  "thresholds": {
+    "positive::waiting time": 0.47499999999999987,
+    "positive::staff behaviour": 0.5749999999999998,
+    "positive::doctor communication": 0.8749999999999998,
+    "positive::clinical care": 0.8999999999999998,
+    "positive::nursing care": 0.8249999999999998,
+    "positive::physiotherapy and rehabilitation": 0.8999999999999998,
+    "positive::billing and insurance": 0.35,
+    "positive::cleanliness": 0.6749999999999998,
+    "positive::food": 0.4999999999999999,
+    "positive::facilities and parking": 0.7999999999999998,
+    "positive::appointments": 0.19999999999999998,
+    "positive::reports and lab": 0.8749999999999998,
+    "positive::pharmacy": 0.4999999999999999,
+    "negative::waiting time": 0.4999999999999999,
+    "negative::staff behaviour": 0.35,
+    "negative::doctor communication": 0.22499999999999998,
+    "negative::clinical care": 0.8999999999999998,
+    "negative::nursing care": 0.3749999999999999,
+    "negative::physiotherapy and rehabilitation": 0.8249999999999998,
+    "negative::billing and insurance": 0.8249999999999998,
+    "negative::cleanliness": 0.5749999999999998,
+    "negative::food": 0.6999999999999998,
+    "negative::facilities and parking": 0.5999999999999999,
+    "negative::appointments": 0.6999999999999998,
+    "negative::reports and lab": 0.27499999999999997,
+    "negative::pharmacy": 0.22499999999999998
+  },
+  "trainedAtUtc": "2026-12-11T11:23:50.056008+00:00"
+}

@@ -19,8 +19,9 @@ from app.auth import validate_auth_config, verify_token
 from app.language import LanguageDetector
 from app.quality import QualityEngine
 from app.redact import RedactionEngine
-from app.redact_views import apply_redaction_view
+from app.redact_views import LLMSafePseudonymizer, apply_redaction_view
 from app.schemas import (
+    AnomalyBatchRequest,
     AnomalyPointRequest,
     AnomalyResponse,
     QualityRequestItem,
@@ -35,7 +36,7 @@ from app.themes import ThemeEngine
 
 T = TypeVar("T")
 MAX_BATCH_SIZE = int(os.getenv("MAX_BATCH_SIZE", "5000"))
-SUPPORTED_THEME_LANGUAGES = {"en", "ml", "manglish", "hi", "ar"}
+SUPPORTED_THEME_LANGUAGES = {"en", "ml", "manglish", "hinglish", "hi", "ar"}
 DOUBLE_LETTER_WORDS = {
     "good",
     "poor",
@@ -209,6 +210,35 @@ def _ensure_batch(items: Union[list[T], T], max_size: int = MAX_BATCH_SIZE) -> l
     return batch
 
 
+def resolve_item_ids(items: list[Any]) -> list[str]:
+    explicit_ids: list[Optional[str]] = []
+    used_ids: set[str] = set()
+    for item in items:
+        raw_id = getattr(item, "id", None)
+        item_id = raw_id.strip() if isinstance(raw_id, str) else ""
+        if item_id:
+            if item_id in used_ids:
+                raise HTTPException(status_code=422, detail="Duplicate explicit item IDs in batch")
+            used_ids.add(item_id)
+            explicit_ids.append(item_id)
+        else:
+            explicit_ids.append(None)
+
+    resolved_ids: list[str] = []
+    next_fallback_index = 1
+    for item_id in explicit_ids:
+        if item_id is not None:
+            resolved_ids.append(item_id)
+            continue
+        while f"idno_{next_fallback_index}" in used_ids:
+            next_fallback_index += 1
+        fallback_id = f"idno_{next_fallback_index}"
+        used_ids.add(fallback_id)
+        resolved_ids.append(fallback_id)
+        next_fallback_index += 1
+    return resolved_ids
+
+
 def _is_emoji_char(ch: str) -> bool:
     code = ord(ch)
     if code >= 0x1F000 or (0x2600 <= code <= 0x27BF):
@@ -267,17 +297,7 @@ def _normalize_stretched_text(text: str) -> str:
     return re.sub(r"[A-Za-z]{3,}", _normalize_stretched_word, text)
 
 
-def _is_positive_feedback(text: str) -> bool:
-    tokens = re.findall(r"[a-zA-Z]+(?:'[a-zA-Z]+)?", text.lower())
-    if not tokens:
-        return False
-    token_set = set(tokens)
-    if token_set & NEGATIVE_OR_CONTRAST_KEYWORDS:
-        return False
-    return bool(token_set & POSITIVE_KEYWORDS)
-
-
-def _theme_precheck_reason(raw_text: str, detected_lang: str) -> Optional[str]:
+def _theme_precheck_reason(raw_text: str, detected_lang: str, quality_engine: Any = None) -> Optional[str]:
     stripped = raw_text.strip()
     if not stripped:
         return "missing_or_empty_text"
@@ -291,6 +311,10 @@ def _theme_precheck_reason(raw_text: str, detected_lang: str) -> Optional[str]:
         return "unsupported_language"
     if len(stripped) < 3:
         return "too_short"
+    if quality_engine is not None:
+        meaningful, _, quality_reason = quality_engine.score_text(stripped)
+        if not meaningful:
+            return quality_reason
     if detected_lang not in SUPPORTED_THEME_LANGUAGES:
         return "unsupported_language"
     return None
@@ -348,10 +372,10 @@ def _coerce_quality_result(
     detected_lang: str,
 ) -> Optional[QualityResponseItem]:
     if isinstance(res, QualityResponseItem):
-        return res
+        return res.model_copy(update={"id": item_id})
     if isinstance(res, dict):
         data = dict(res)
-        data.setdefault("id", item_id)
+        data["id"] = item_id
         data.setdefault("language", detected_lang)
         if "is_meaningful" in data and "isMeaningful" not in data:
             data["isMeaningful"] = data.pop("is_meaningful")
@@ -383,7 +407,7 @@ def _coerce_quality_result(
         )
     if hasattr(res, "model_dump"):
         data = res.model_dump()
-        data.setdefault("id", item_id)
+        data["id"] = item_id
         data.setdefault("language", detected_lang)
         return QualityResponseItem(**data)
     if hasattr(res, "isMeaningful") or hasattr(res, "is_meaningful") or hasattr(res, "meaningful"):
@@ -419,6 +443,7 @@ def _evaluate_quality_item(
     quality_engine: Any,
     lang_detector: Any,
     item: QualityRequestItem,
+    item_id: str,
 ) -> QualityResponseItem:
     raw_text = item.text or ""
     detected_lang = _detect_language(lang_detector, raw_text, item.language)
@@ -455,7 +480,7 @@ def _evaluate_quality_item(
                 break
             except TypeError:
                 continue
-        coerced = _coerce_quality_result(res, item.id, detected_lang)
+        coerced = _coerce_quality_result(res, item_id, detected_lang)
         if coerced is not None:
             return coerced
     batch_methods = (
@@ -470,11 +495,11 @@ def _evaluate_quality_item(
         if callable(fn):
             batch_res = fn([item])
             if batch_res:
-                coerced = _coerce_quality_result(batch_res[0], item.id, detected_lang)
+                coerced = _coerce_quality_result(batch_res[0], item_id, detected_lang)
                 if coerced is not None:
                     return coerced
     return QualityResponseItem(
-        id=item.id,
+        id=item_id,
         isMeaningful=bool(raw_text.strip()),
         qualityScore=1.0 if raw_text.strip() else 0.0,
         reason=None if raw_text.strip() else "empty_text",
@@ -532,6 +557,7 @@ def health(request: Request):
 @app.post(
     "/v1/themes",
     response_model=list[ThemeResponseItem],
+    response_model_exclude_unset=True,
 )
 def predict_themes(
     items: Union[list[ThemeRequestItem], ThemeRequestItem],
@@ -539,26 +565,40 @@ def predict_themes(
     _: None = Depends(verify_token),
 ):
     batch = _ensure_batch(items)
+    resolved_ids = resolve_item_ids(batch)
     theme_engine: ThemeEngine = request.app.state.theme_engine
     lang_detector = request.app.state.lang_detector
-    results: list[ThemeResponseItem] = []
-    for item in batch:
+    quality_engine: QualityEngine = request.app.state.quality_engine
+    prepared: list[tuple[str, Optional[str], Optional[str], Optional[str]]] = []
+    eligible_indices: list[int] = []
+    eligible_texts: list[str] = []
+    for index, item in enumerate(batch):
         raw_text = item.text or ""
         if not item.language and _has_unsupported_script(raw_text):
             lang = "unknown"
         else:
             lang = _detect_language(lang_detector, raw_text, item.language)
-        precheck_reason = _theme_precheck_reason(raw_text, lang)
+        reason = _theme_precheck_reason(raw_text, lang, quality_engine)
+        cleaned_text = None if reason is not None else _normalize_stretched_text(raw_text)
+        prepared.append((raw_text, lang, reason, cleaned_text))
+        if cleaned_text is not None:
+            eligible_indices.append(index)
+            eligible_texts.append(cleaned_text)
+    if hasattr(theme_engine, "predict_batch"):
+        predicted = theme_engine.predict_batch(eligible_texts)
+    else:
+        predicted = [theme_engine.predict_text(text) for text in eligible_texts]
+    predictions_by_index = dict(zip(eligible_indices, predicted))
+    results: list[ThemeResponseItem] = []
+    for index, (item_id, item) in enumerate(zip(resolved_ids, batch)):
+        raw_text, lang, precheck_reason, cleaned_text = prepared[index]
         if precheck_reason is not None:
             preds, omitted = [], precheck_reason
         else:
-            cleaned_text = _normalize_stretched_text(raw_text)
-            preds, omitted = theme_engine.predict_text(cleaned_text)
-            if not preds and omitted is None and _is_positive_feedback(cleaned_text):
-                omitted = "positive_feedback"
+            preds, omitted = predictions_by_index[index]
         results.append(
             ThemeResponseItem(
-                id=item.id,
+                id=item_id,
                 themes=preds,
                 language=lang,
                 modelVersion=theme_engine.model_version,
@@ -576,13 +616,14 @@ def predict_themes(
 def redact_comments(
     items: Union[list[RedactionRequestItem], RedactionRequestItem],
     request: Request,
-    view: Literal["strict", "staff", "reveal_all"] = Query(
+    view: Literal["strict", "staff", "reveal_all", "llm_safe"] = Query(
         default="strict",
         description=(
             "strict = mask all PII (default, benchmark/test safe); "
             "staff = mask redactedText while returning matchedText + label in redactions; "
             "reveal_all = keep Name, MRN/UHID, Phone, Email visible inline with action='kept' "
-            "(government IDs Aadhaar/Emirates ID/Iqama stay force-redacted)"
+            "(government IDs Aadhaar/Emirates ID/Iqama stay force-redacted); "
+            "llm_safe = pseudonymize doctor names and replace patient PII with batch-scoped placeholders"
         ),
     ),
     keep_types: Optional[list[str]] = Query(
@@ -593,29 +634,45 @@ def redact_comments(
         default=False,
         description="Set true to also return complaint themes for each comment",
     ),
+    include_original: bool = Query(
+        default=False,
+        description="Set true to include the original, unredacted comment in each response",
+    ),
     _: None = Depends(verify_token),
 ):
     batch = _ensure_batch(items)
+    resolved_ids = resolve_item_ids(batch)
     redactor = request.app.state.redaction_engine
     theme_engine: ThemeEngine = request.app.state.theme_engine
+    llm_safe_formatter = LLMSafePseudonymizer() if view == "llm_safe" else None
+    theme_predictions: list[Optional[list]] = [None] * len(batch)
+    if include_themes:
+        theme_texts = [item.text or "" for item in batch]
+        if hasattr(theme_engine, "predict_batch"):
+            predicted = theme_engine.predict_batch(theme_texts)
+        else:
+            predicted = [theme_engine.predict_text(text) for text in theme_texts]
+        theme_predictions = [result[0] for result in predicted]
     results: list[RedactionResponseItem] = []
-    for item in batch:
+    for index, (item_id, item) in enumerate(zip(resolved_ids, batch)):
         raw_text = item.text or ""
         raw_spans = _extract_spans_from_redactor(redactor, item)
-        formatted_text, formatted_dicts = apply_redaction_view(
-            original_text=raw_text,
-            spans=raw_spans,
-            view=view,
-            keep_types=keep_types,
-        )
+        if llm_safe_formatter:
+            formatted_text, formatted_dicts = llm_safe_formatter.apply(raw_text, raw_spans)
+        else:
+            formatted_text, formatted_dicts = apply_redaction_view(
+                original_text=raw_text,
+                spans=raw_spans,
+                view=view,
+                keep_types=keep_types,
+            )
         formatted_entities = [RedactionEntity(**d) for d in formatted_dicts]
-        preds = None
-        if include_themes:
-            preds, _ = theme_engine.predict_text(raw_text)
+        preds = theme_predictions[index]
         if view == "strict" and not keep_types:
             results.append(
                 RedactionResponseItem(
-                    id=item.id,
+                    id=item_id,
+                    originalText=raw_text if include_original else None,
                     redactedText=formatted_text,
                     entities=formatted_entities,
                     themes=preds,
@@ -624,7 +681,8 @@ def redact_comments(
         else:
             results.append(
                 RedactionResponseItem(
-                    id=item.id,
+                    id=item_id,
+                    originalText=raw_text if include_original else None,
                     redactedText=formatted_text,
                     redactions=formatted_entities,
                     themes=preds,
@@ -643,9 +701,13 @@ def comment_quality(
     _: None = Depends(verify_token),
 ):
     batch = _ensure_batch(items)
+    resolved_ids = resolve_item_ids(batch)
     quality_engine = request.app.state.quality_engine
     lang_detector = request.app.state.lang_detector
-    return [_evaluate_quality_item(quality_engine, lang_detector, item) for item in batch]
+    return [
+        _evaluate_quality_item(quality_engine, lang_detector, item, item_id)
+        for item_id, item in zip(resolved_ids, batch)
+    ]
 
 
 @app.post(
@@ -653,11 +715,17 @@ def comment_quality(
     response_model=AnomalyResponse,
 )
 def detect_anomalies(
-    points: list[AnomalyPointRequest],
+    payload: Union[list[AnomalyPointRequest], AnomalyPointRequest, AnomalyBatchRequest],
     request: Request,
     _: None = Depends(verify_token),
 ):
     anomaly_engine = request.app.state.anomaly_engine
+    if isinstance(payload, AnomalyBatchRequest):
+        points = payload.points
+    elif isinstance(payload, AnomalyPointRequest):
+        points = [payload]
+    else:
+        points = payload
     res = anomaly_engine.detect(points)
     if isinstance(res, AnomalyResponse):
         return res

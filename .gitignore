@@ -19,3 +19,13 @@ results_*.json
 __pycache__/
 .pytest_cache/
 app/text_clean.py
+
+results_dataset*.json
+
+dataset_clean_sample.json
+
+.env
+data/
+dataset*.csv
+dataset_clean_sample.json
+results_dataset*.json

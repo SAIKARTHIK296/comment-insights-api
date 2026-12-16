@@ -1,10 +1,15 @@
 import json
 import os
+import re
 from pathlib import Path
 import joblib
 from app.text_utils import MODELS_DIR
 
 DEFAULT_LANG_MODEL = MODELS_DIR / "lang_v1.0.0.pkl"
+HINGLISH_MARKER_RE = re.compile(
+    r"\bke\s+liye\b|\b(?:mein|nahi|bahut|tha|the|aur|lekin|ghante)\b",
+    re.IGNORECASE,
+)
 
 
 def resolve_lang_model_path(model_path: Path | str | None = None) -> Path:
@@ -59,6 +64,10 @@ class LanguageDetector:
         script_lang = _detect_non_latin_script(raw)
         if script_lang is not None:
             return script_lang
+        markers = HINGLISH_MARKER_RE.findall(raw)
+        strong_markers = [marker for marker in markers if marker.casefold() != "the"]
+        if len(strong_markers) >= 2 or (strong_markers and re.search(r"\bthe\b", raw, re.IGNORECASE)):
+            return "hinglish"
         probs = self.pipeline.predict_proba([raw.lower()])[0]
         best_idx = int(probs.argmax())
         if float(probs[best_idx]) < self.min_confidence:

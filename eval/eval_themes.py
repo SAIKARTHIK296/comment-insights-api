@@ -9,36 +9,38 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-from app.constants import THEMES, THEME_SET
+from app.constants import THEME_LABELS, make_theme_label, parse_theme_label
 from app.themes import ThemeEngine
 
 
 def evaluate(csv_path: Path) -> int:
     engine = ThemeEngine()
-    idx_map = {t: i for i, t in enumerate(THEMES)}
+    idx_map = {label: i for i, label in enumerate(THEME_LABELS)}
     yt_rows, yp_rows = [], []
     with csv_path.open("r", encoding="utf-8-sig", newline="") as fh:
         for row in csv.DictReader(fh):
-            t_set = {t.strip() for t in (row.get("themes") or "").split("|") if t.strip()}
-            if t_set - THEME_SET:
-                raise ValueError(f"Unknown themes: {t_set - THEME_SET}")
+            t_set = {
+                make_theme_label(theme, sentiment)
+                for value in (item.strip() for item in (row.get("themes") or "").split("|") if item.strip())
+                for sentiment, theme in [parse_theme_label(value)]
+            }
             preds, _ = engine.predict_text(row.get("text"))
-            p_set = {p.name for p in preds}
-            tv, pv = [0] * len(THEMES), [0] * len(THEMES)
-            for t in t_set:
-                tv[idx_map[t]] = 1
-            for t in p_set:
-                pv[idx_map[t]] = 1
+            p_set = {make_theme_label(prediction.name, prediction.sentiment) for prediction in preds}
+            tv, pv = [0] * len(THEME_LABELS), [0] * len(THEME_LABELS)
+            for label in t_set:
+                tv[idx_map[label]] = 1
+            for label in p_set:
+                pv[idx_map[label]] = 1
             yt_rows.append(tv)
             yp_rows.append(pv)
     yt, yp = np.array(yt_rows), np.array(yp_rows)
     print(f"=== TASK 1 EVAL ({engine.model_version} | Rows={len(yt)}) ===")
-    for i, t in enumerate(THEMES):
+    for i, label in enumerate(THEME_LABELS):
         p = precision_score(yt[:, i], yp[:, i], zero_division=0)
         r = recall_score(yt[:, i], yp[:, i], zero_division=0)
         f = f1_score(yt[:, i], yp[:, i], zero_division=0)
         cm = confusion_matrix(yt[:, i], yp[:, i], labels=[0, 1]).ravel().tolist()
-        print(f"  {t:<24} P={p:.3f} R={r:.3f} F1={f:.3f} CM={cm}")
+        print(f"  {label:<36} P={p:.3f} R={r:.3f} F1={f:.3f} CM={cm}")
     macro = float(f1_score(yt, yp, average="macro", zero_division=0))
     micro = float(f1_score(yt, yp, average="micro", zero_division=0))
     status = "PASS" if macro >= 0.75 else "FAIL"
@@ -48,5 +50,5 @@ def evaluate(csv_path: Path) -> int:
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--csv", type=Path, default=BASE_DIR / "data" / "heldout" / "themes_test_300.csv")
+    p.add_argument("--csv", type=Path, default=BASE_DIR / "data" / "heldout" / "themes_sentiment_test.csv")
     raise SystemExit(evaluate(p.parse_args().csv))

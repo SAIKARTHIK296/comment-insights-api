@@ -7,7 +7,7 @@ TEXT_ALIAS_KEYS = ("Feedback", "feedback", "comment", "Comment", "message", "rev
 
 
 def _normalize_review_input(data: Any) -> Any:
-    """Map alternate review keys (e.g. 'Feedback') to 'text' and default missing 'id'."""
+    """Map alternate review keys (e.g. 'Feedback') to the canonical 'text' field."""
     if not isinstance(data, dict):
         return data
 
@@ -18,9 +18,6 @@ def _normalize_review_input(data: Any) -> Any:
                 normalized["text"] = str(normalized[alias])
                 break
 
-    if "id" not in normalized or normalized["id"] is None:
-        normalized["id"] = "item_1"
-
     return normalized
 
 
@@ -30,7 +27,7 @@ def _normalize_review_input(data: Any) -> Any:
 class ThemeRequestItem(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    id: str = Field(..., min_length=1)
+    id: Optional[str] = None
     text: Optional[str] = None
     language: Optional[str] = None
 
@@ -43,6 +40,8 @@ class ThemeRequestItem(BaseModel):
 class ThemePrediction(BaseModel):
     name: str
     confidence: float
+    sentiment: Literal["positive", "negative"] = "negative"
+    evidence: Optional[str] = None
 
 
 class ThemeResponseItem(BaseModel):
@@ -59,7 +58,7 @@ class ThemeResponseItem(BaseModel):
 class RedactionRequestItem(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    id: str = Field(..., min_length=1)
+    id: Optional[str] = None
     text: Optional[str] = None
 
     @model_validator(mode="before")
@@ -74,7 +73,7 @@ class RedactionEntity(BaseModel):
     end: int
     replacement: Optional[str] = None
     label: Optional[str] = None
-    action: Optional[Literal["redacted", "kept"]] = None
+    action: Optional[Literal["redacted", "kept", "pseudonymized"]] = None
     matchedText: Optional[str] = None
 
 
@@ -83,6 +82,7 @@ RedactionSpan = RedactionEntity
 
 class RedactionResponseItem(BaseModel):
     id: str
+    originalText: Optional[str] = None
     redactedText: str
     entities: Optional[list[RedactionEntity]] = None
     redactions: Optional[list[RedactionEntity]] = None
@@ -95,7 +95,7 @@ class RedactionResponseItem(BaseModel):
 class QualityRequestItem(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    id: str = Field(..., min_length=1)
+    id: Optional[str] = None
     text: Optional[str] = None
     language: Optional[str] = None
 
@@ -123,6 +123,33 @@ class AnomalyPointRequest(BaseModel):
     departmentId: str = Field(..., min_length=1)
     metric: str = Field(..., min_length=1)
     count: int = Field(..., ge=0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_fields(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+
+        normalized = dict(data)
+        aliases = {
+            "date": ("Date", "day"),
+            "departmentId": ("department_id", "departmentID", "department", "Department"),
+            "metric": ("Metric", "metricName", "metric_name"),
+            "count": ("Count", "actualCount", "actual_count"),
+        }
+        for field, names in aliases.items():
+            if normalized.get(field) is None:
+                for name in names:
+                    if normalized.get(name) is not None:
+                        normalized[field] = normalized[name]
+                        break
+        return normalized
+
+
+class AnomalyBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    points: list[AnomalyPointRequest]
 
 
 class ExpectedRange(BaseModel):
