@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
+import os
+import re
+import unicodedata
 from typing import Any, Iterable, Literal
 
 ViewMode = Literal["strict", "staff", "reveal_all"]
@@ -32,6 +37,139 @@ def _get_field(span: Any, key: str, default: Any = None) -> Any:
     if isinstance(span, dict):
         return span.get(key, default)
     return getattr(span, key, default)
+
+
+class LLMSafePseudonymizer:
+    _PLACEHOLDER_TYPES = {
+        "NAME": "PATIENT",
+        "PERSON": "PATIENT",
+        "PHONE": "PHONE",
+        "PHONE_NUMBER": "PHONE",
+        "EMAIL": "EMAIL",
+        "EMAIL_ADDRESS": "EMAIL",
+        "MRN_UHID": "MRN_UHID",
+        "MRN": "MRN_UHID",
+        "UHID": "MRN_UHID",
+    }
+    _GOVERNMENT_PLACEHOLDERS = {
+        "AADHAAR": "[AADHAAR]",
+        "EMIRATES_ID": "[EMIRATES_ID]",
+        "IQAMA": "[IQAMA]",
+    }
+
+    def __init__(self, secret: str | None = None) -> None:
+        secret_value = secret or os.getenv("ANONYMIZER_SECRET") or os.getenv("API_TOKEN") or "dev-only-anonymizer-secret"
+        self.secret = secret_value.encode("utf-8")
+        self._values: dict[str, dict[str, str]] = {}
+
+    @staticmethod
+    def _normalize_doctor_name(value: str) -> str:
+        normalized = re.sub(r"^\s*(?:dr\.?|doctor)\s+", "", value, flags=re.IGNORECASE)
+        normalized = normalized.replace(".", "").replace(",", "")
+        return " ".join(normalized.split()).lower()
+
+    @staticmethod
+    def _normalize_value(kind: str, value: str) -> str:
+        value = unicodedata.normalize("NFKC", value).strip()
+        if kind == "PHONE":
+            digits = re.sub(r"\D", "", value)
+            return digits[2:] if digits.startswith("00") else digits
+        if kind == "EMAIL":
+            return value.casefold()
+        if kind == "MRN_UHID":
+            return re.sub(r"[^a-z0-9]", "", value.casefold())
+        return " ".join(re.sub(r"[^\w\s]", " ", value, flags=re.UNICODE).casefold().split())
+
+    @staticmethod
+    def _doctor_prefix(original_text: str, start: int, matched: str) -> tuple[bool, bool]:
+        included_prefix = re.match(r"^\s*(?:dr\.?|doctor)\s+", matched, flags=re.IGNORECASE) is not None
+        preceding_prefix = re.search(r"(?:dr\.?|doctor)\s+$", original_text[:start], flags=re.IGNORECASE) is not None
+        return included_prefix or preceding_prefix, included_prefix
+
+    def _doctor_token(self, name: str) -> str:
+        normalized = self._normalize_doctor_name(name)
+        digest = hmac.new(self.secret, normalized.encode("utf-8"), hashlib.sha256).hexdigest()[:6].upper()
+        return f"DOC_{digest}"
+
+    def _indexed_placeholder(self, kind: str, value: str) -> str:
+        normalized = self._normalize_value(kind, value)
+        values = self._values.setdefault(kind, {})
+        if normalized not in values:
+            values[normalized] = f"[{kind}_{len(values) + 1}]"
+        return values[normalized]
+
+    def apply(self, original_text: str, spans: Iterable[Any]) -> tuple[str, list[dict[str, Any]]]:
+        text = original_text or ""
+        candidates: list[dict[str, Any]] = []
+        for span in spans or []:
+            entity_type = str(_get_field(span, "type", "PII")).upper()
+            start = int(_get_field(span, "start", 0))
+            end = int(_get_field(span, "end", 0))
+            if start < 0 or end <= start or end > len(text):
+                continue
+            candidates.append({"type": entity_type, "start": start, "end": end, "span": span})
+
+        candidates.sort(key=lambda entry: (entry["start"], -(entry["end"] - entry["start"])))
+        accepted: list[dict[str, Any]] = []
+        right_boundary = 0
+        for candidate in candidates:
+            if candidate["start"] < right_boundary:
+                continue
+            matched = text[candidate["start"]:candidate["end"]]
+            entity_type = candidate["type"]
+            has_doctor_prefix, included_prefix = self._doctor_prefix(text, candidate["start"], matched)
+            is_doctor = (
+                entity_type == "DOCTOR"
+                or (entity_type in {"NAME", "PERSON"} and _get_field(candidate["span"], "action") == "kept")
+                or has_doctor_prefix
+            )
+            if entity_type in self._GOVERNMENT_PLACEHOLDERS:
+                replacement = self._GOVERNMENT_PLACEHOLDERS[entity_type]
+                inserted = replacement
+                action = "redacted"
+            elif is_doctor:
+                replacement = self._doctor_token(matched)
+                inserted = f"Dr. {replacement}" if included_prefix else replacement
+                action = "pseudonymized"
+            else:
+                kind = self._PLACEHOLDER_TYPES.get(entity_type)
+                replacement = self._indexed_placeholder(kind, matched) if kind else f"[{entity_type}]"
+                inserted = replacement
+                action = "redacted"
+            candidate.update(
+                {
+                    "matched": matched,
+                    "replacement": replacement,
+                    "inserted": inserted,
+                    "action": action,
+                    "label": ENTITY_LABELS.get(entity_type, entity_type.replace("_", " ").title()),
+                }
+            )
+            accepted.append(candidate)
+            right_boundary = candidate["end"]
+
+        redacted_text = text
+        for entry in reversed(accepted):
+            redacted_text = redacted_text[:entry["start"]] + entry["inserted"] + redacted_text[entry["end"]:]
+        redacted_text = re.sub(
+            r"\b(?:dr\.?|doctor)\s+(DOC_[A-F0-9]{6})\b",
+            r"Dr. \1",
+            redacted_text,
+            flags=re.IGNORECASE,
+        )
+
+        redactions = [
+            {
+                "type": entry["type"],
+                "label": entry["label"],
+                "start": entry["start"],
+                "end": entry["end"],
+                "action": entry["action"],
+                "replacement": entry["replacement"],
+            }
+            for entry in accepted
+        ]
+        return redacted_text, redactions
 
 
 def apply_redaction_view(
